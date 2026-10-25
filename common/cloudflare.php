@@ -74,15 +74,22 @@ task('deploy:cloudflare', static function (): void {
         return $request->sendJson();
     };
 
-    $zones = $send(Httpie::get($baseUrl . 'zones')->query(['name' => $config['domain']]));
-    $zoneId = $zones['result'][0]['id'] ?? null;
+    // Purge all files in the zone.
+    $purgeRequest = Httpie::post($baseUrl . 'zones/' . rawurlencode($zoneId) . '/purge_cache')
+        ->jsonBody(['purge_everything' => true]);
+    foreach ($authHeaders as $header => $value) {
+        $purgeRequest->header($header, $value);
+    }
+    $purgeResponse = $purgeRequest->send();
 
-    if (empty($zones['success']) || !empty($zones['errors']) || empty($zoneId)) {
-        throw new \RuntimeException('Cloudflare: could not retrieve zone data for domain "' . $config['domain'] . '".');
+    if ($purgeResponse->status() < 200 || $purgeResponse->status() >= 300) {
+        throw new \RuntimeException(
+            'Cloudflare: cache purge returned HTTP ' . $purgeResponse->status() . '.'
+        );
     }
 
-    $purge = $send(Httpie::post($baseUrl . "zones/$zoneId/purge_cache")->jsonBody(['purge_everything' => true]));
-    if (empty($purge['success']) || !empty($purge['errors'])) {
-        throw new \RuntimeException('Cloudflare: could not purge cache for domain "' . $config['domain'] . '".');
+    $purge = $purgeResponse->json();
+    if (!is_array($purge) || ($purge['success'] ?? false) !== true || !empty($purge['errors'])) {
+        throw new \RuntimeException('Cloudflare: cache purge failed.');
     }
 });
