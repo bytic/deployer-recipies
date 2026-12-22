@@ -88,7 +88,7 @@ These paths intentionally retain the package's historical `recipies/` spelling.
 
 ### `common/cloudflare.php` — Cloudflare cache purge
 
-Purges the entire Cloudflare cache for a domain after deploy.
+Purges the entire Cloudflare cache for one or more domains after deploy.
 
 ```php
 require 'vendor/bytic/deployer-recipies/common/cloudflare.php';
@@ -97,11 +97,16 @@ set('cloudflare', [
     'api_token' => getenv('CF_API_TOKEN'), // preferred
     // or: 'email' + 'api_key'
     // or: 'service_key'
-    'domain' => 'example.com',
+    'domains' => ['example.com', 'example.org'],
 ]);
 
 after('deploy:success', 'deploy:cloudflare');
 ```
+
+Both `domain` and `domains` accept a single name, a comma-separated string
+like `'example.com, example.org'`, or an array. If both keys are set,
+`domains` takes precedence. The task purges each distinct zone in order using
+the same credentials and stops on the first failure.
 
 **Tasks:** `deploy:cloudflare`
 
@@ -198,7 +203,7 @@ cleanup tasks for `vendor` and `bootstrap/cache`.
 ### `common/cloudflare.php` — Cloudflare task
 
 The main recipe loads this task but does not attach it to a deploy hook.
-Configure credentials and domain as shown above, then explicitly register
+Configure credentials and domains as shown above, then explicitly register
 `after('deploy:success', 'deploy:cloudflare')` if cache purging is desired.
 The task checks HTTP status and Cloudflare's JSON success response for both
 zone lookup and purge; it fails rather than treating an unsuccessful purge

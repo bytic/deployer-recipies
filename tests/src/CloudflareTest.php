@@ -6,6 +6,7 @@ namespace ByTIC\DeployerRecipies\Tests;
 
 use Deployer\Host\Localhost;
 use Deployer\Task\Context;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 
 class CloudflareTest extends AbstractDepCase
@@ -53,5 +54,53 @@ class CloudflareTest extends AbstractDepCase
         self::assertSame($zones . '/zone123/purge_cache', $requests[1][0]);
         self::assertSame('POST', $requests[1][1][CURLOPT_CUSTOMREQUEST]);
         self::assertJsonStringEqualsJsonString('{"purge_everything":true}', $requests[1][1][CURLOPT_POSTFIELDS]);
+    }
+
+    #[RunInSeparateProcess]
+    #[TestWith(['domains', ['example.org', 'example.com', 'example.org']])]
+    #[TestWith(['domain', 'example.org, example.com, EXAMPLE.ORG'])]
+    #[TestWith(['domains', 'example.org,example.com'])]
+    #[TestWith(['domain', ['example.org', ' example.com ']])]
+    public function testPurgesEachDistinctDomainOnce(string $key, string|array $domains): void
+    {
+        require __DIR__ . '/../fixtures/cloudflare.php';
+        $GLOBALS['cloudflareResponses'] = [
+            '{"success":true,"result":[{"id":"first"}]}',
+            '{"success":true}',
+            '{"success":true,"result":[{"id":"second"}]}',
+            '{"success":true}',
+        ];
+
+        $this->reset();
+        $host = new Localhost('test');
+        $host->set('cloudflare', [
+            'api_token' => 'test-token',
+            $key => $domains,
+        ]);
+        $this->deployer->tasks->get('deploy:cloudflare')->run(new Context($host));
+
+        $zones = 'https://api.cloudflare.com/client/v4/zones';
+        self::assertSame([
+            $zones . '?name=example.org',
+            $zones . '/first/purge_cache',
+            $zones . '?name=example.com',
+            $zones . '/second/purge_cache',
+        ], array_column($GLOBALS['cloudflareRequests'], 0));
+        foreach ($GLOBALS['cloudflareRequests'] as [, $options]) {
+            self::assertContains('Authorization: Bearer test-token', $options[CURLOPT_HTTPHEADER]);
+        }
+    }
+
+    #[RunInSeparateProcess]
+    public function testRejectsInvalidListBeforePurging(): void
+    {
+        require __DIR__ . '/../fixtures/cloudflare.php';
+        $this->reset();
+        $host = new Localhost('test');
+        $host->set('cloudflare', ['api_token' => 'test-token', 'domains' => ['example.org', ' ']]);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('each domain must be a non-empty string');
+        $this->deployer->tasks->get('deploy:cloudflare')->run(new Context($host));
     }
 }

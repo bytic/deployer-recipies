@@ -18,7 +18,8 @@ use Deployer\Utility\Httpie;
  *   - api_token   (string)  — Bearer token
  *   - email       (string)  — Account e-mail (used with api_key)
  *   - api_key     (string)  — Global API key (used with email)
- *   - domain      (string)  — Domain whose cache should be purged (required)
+ *   - domain      (string|string[]) — Comma-separated zone names or an array
+ *   - domains     (string|string[]) — Same format, takes precedence over domain
  */
 set('cloudflare', []);
 
@@ -29,6 +30,7 @@ task('deploy:cloudflare', static function (): void {
         throw new \UnexpectedValueException('Cloudflare configuration must be an array.');
     }
 
+    $domains = $config['domains'] ?? $config['domain'] ?? [];
     $config = array_filter($config, static fn ($value) => is_string($value) && $value !== '');
     $authHeaders = match (true) {
         isset($config['service_key']) => ['X-Auth-User-Service-Key' => $config['service_key']],
@@ -40,7 +42,18 @@ task('deploy:cloudflare', static function (): void {
         default => throw new \RuntimeException('Cloudflare: provide a service_key, api_token, or email + api_key.'),
     };
 
-    $domain = $config['domain'] ?? throw new \RuntimeException('Cloudflare: set a domain.');
+    if (is_string($domains)) {
+        $domains = explode(',', $domains);
+    }
+    if (!is_array($domains) || $domains === []) {
+        throw new \RuntimeException('Cloudflare: set a domain or a list of domains.');
+    }
+    foreach ($domains as $domain) {
+        if (!is_string($domain) || trim($domain) === '') {
+            throw new \RuntimeException('Cloudflare: each domain must be a non-empty string.');
+        }
+    }
+
     $zonesUrl = 'https://api.cloudflare.com/client/v4/zones';
 
     $send = static function (Httpie $request, string $operation) use ($authHeaders): array {
@@ -62,14 +75,17 @@ task('deploy:cloudflare', static function (): void {
         return $data;
     };
 
-    $zones = $send(Httpie::get($zonesUrl)->query(['name' => $domain]), 'zone lookup');
-    $zoneId = $zones['result'][0]['id'] ?? null;
-    if (!is_string($zoneId) || $zoneId === '') {
-        throw new \RuntimeException('Cloudflare: no zone was found for domain "' . $domain . '".');
-    }
+    foreach (array_unique(array_map(static fn (string $name) => strtolower(trim($name)), $domains)) as $domain) {
+        $zones = $send(Httpie::get($zonesUrl)->query(['name' => $domain]), "zone lookup for $domain");
+        $zoneId = $zones['result'][0]['id'] ?? null;
+        if (!is_string($zoneId) || $zoneId === '') {
+            throw new \RuntimeException('Cloudflare: no zone was found for domain "' . $domain . '".');
+        }
 
-    $send(
-        Httpie::post($zonesUrl . '/' . rawurlencode($zoneId) . '/purge_cache')->jsonBody(['purge_everything' => true]),
-        'cache purge'
-    );
+        $send(
+            Httpie::post($zonesUrl . '/' . rawurlencode($zoneId) . '/purge_cache')
+                ->jsonBody(['purge_everything' => true]),
+            "cache purge for $domain"
+        );
+    }
 });
