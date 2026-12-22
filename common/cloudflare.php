@@ -61,40 +61,28 @@ task('deploy:cloudflare', static function (): void {
         $zonesRequest->header($header, $value);
     }
     $zonesResponse = $zonesRequest->send();
+    $send = static function (Httpie $request) use ($authHeaders) {
+        foreach ($authHeaders as $name => $value) {
+            $request->header($name, $value);
+        }
 
     if ($zonesResponse->status() < 200 || $zonesResponse->status() >= 300) {
         throw new \RuntimeException(
             'Cloudflare: zone lookup returned HTTP ' . $zonesResponse->status() . '.'
         );
     }
+        return $request->sendJson();
+    };
 
-    $zones = $zonesResponse->json();
-    if (!is_array($zones) || ($zones['success'] ?? false) !== true || !empty($zones['errors'])) {
-        throw new \RuntimeException('Cloudflare: could not retrieve zone data for domain "' . $domain . '".');
+    $zones = $send(Httpie::get($baseUrl . 'zones')->query(['name' => $config['domain']]));
+    $zoneId = $zones['result'][0]['id'] ?? null;
+
+    if (empty($zones['success']) || !empty($zones['errors']) || empty($zoneId)) {
+        throw new \RuntimeException('Cloudflare: could not retrieve zone data for domain "' . $config['domain'] . '".');
     }
 
-    $zone = $zones['result'][0] ?? null;
-    $zoneId = is_array($zone) ? ($zone['id'] ?? null) : null;
-    if (!is_string($zoneId) || $zoneId === '') {
-        throw new \RuntimeException('Cloudflare: no zone was found for domain "' . $domain . '".');
-    }
-
-    // Purge all files in the zone.
-    $purgeRequest = Httpie::post($baseUrl . 'zones/' . rawurlencode($zoneId) . '/purge_cache')
-        ->jsonBody(['purge_everything' => true]);
-    foreach ($authHeaders as $header => $value) {
-        $purgeRequest->header($header, $value);
-    }
-    $purgeResponse = $purgeRequest->send();
-
-    if ($purgeResponse->status() < 200 || $purgeResponse->status() >= 300) {
-        throw new \RuntimeException(
-            'Cloudflare: cache purge returned HTTP ' . $purgeResponse->status() . '.'
-        );
-    }
-
-    $purge = $purgeResponse->json();
-    if (!is_array($purge) || ($purge['success'] ?? false) !== true || !empty($purge['errors'])) {
-        throw new \RuntimeException('Cloudflare: cache purge failed.');
+    $purge = $send(Httpie::post($baseUrl . "zones/$zoneId/purge_cache")->jsonBody(['purge_everything' => true]));
+    if (empty($purge['success']) || !empty($purge['errors'])) {
+        throw new \RuntimeException('Cloudflare: could not purge cache for domain "' . $config['domain'] . '".');
     }
 });
