@@ -15,7 +15,7 @@ use Deployer\Utility\Httpie;
 /*
  * Cloudflare configuration array keys:
  *   - service_key (string)  — Cloudflare service key (X-Auth-User-Service-Key)
- *   - api_token   (string)  — API token (Authorization: ******
+ *   - api_token   (string)  — Bearer token
  *   - email       (string)  — Account e-mail (used with api_key)
  *   - api_key     (string)  — Global API key (used with email)
  *   - domain      (string)  — Domain whose cache should be purged (required)
@@ -29,67 +29,47 @@ task('deploy:cloudflare', static function (): void {
         throw new \UnexpectedValueException('Cloudflare configuration must be an array.');
     }
 
-    // Build auth headers.
-    $serviceKey = $config['service_key'] ?? null;
-    $apiToken = $config['api_token'] ?? null;
-    $email = $config['email'] ?? null;
-    $apiKey = $config['api_key'] ?? null;
+    $config = array_filter($config, static fn ($value) => is_string($value) && $value !== '');
+    $authHeaders = match (true) {
+        isset($config['service_key']) => ['X-Auth-User-Service-Key' => $config['service_key']],
+        isset($config['api_token']) => ['Authorization' => 'Bearer ' . $config['api_token']],
+        isset($config['email'], $config['api_key']) => [
+            'X-Auth-Key' => $config['api_key'],
+            'X-Auth-Email' => $config['email'],
+        ],
+        default => throw new \RuntimeException('Cloudflare: provide a service_key, api_token, or email + api_key.'),
+    };
 
-    if (is_string($serviceKey) && $serviceKey !== '') {
-        $authHeaders = ['X-Auth-User-Service-Key' => $serviceKey];
-    } elseif (is_string($apiToken) && $apiToken !== '') {
-        $authHeaders = ['Authorization' => 'Bearer ' . $apiToken];
-    } elseif (is_string($email) && $email !== '' && is_string($apiKey) && $apiKey !== '') {
-        $authHeaders = [
-            'X-Auth-Key'   => $apiKey,
-            'X-Auth-Email' => $email,
-        ];
-    } else {
-        throw new \RuntimeException('Cloudflare: provide a service_key, api_token, or email + api_key.');
-    }
+    $domain = $config['domain'] ?? throw new \RuntimeException('Cloudflare: set a domain.');
+    $zonesUrl = 'https://api.cloudflare.com/client/v4/zones';
 
-    $domain = $config['domain'] ?? null;
-    if (!is_string($domain) || $domain === '') {
-        throw new \RuntimeException('Cloudflare: set a domain.');
-    }
-
-    $baseUrl = 'https://api.cloudflare.com/client/v4/';
-
-    // Resolve the zone ID for the given domain.
-    $zonesRequest = Httpie::get($baseUrl . 'zones')->query(['name' => $domain]);
-    foreach ($authHeaders as $header => $value) {
-        $zonesRequest->header($header, $value);
-    }
-    $zonesResponse = $zonesRequest->send();
-    $send = static function (Httpie $request) use ($authHeaders) {
+    $send = static function (Httpie $request, string $operation) use ($authHeaders): array {
         foreach ($authHeaders as $name => $value) {
             $request->header($name, $value);
         }
 
-    if ($zonesResponse->status() < 200 || $zonesResponse->status() >= 300) {
-        throw new \RuntimeException(
-            'Cloudflare: zone lookup returned HTTP ' . $zonesResponse->status() . '.'
-        );
-    }
-        return $request->sendJson();
+        $response = $request->send();
+        $status = $response->status();
+        if ($status < 200 || $status >= 300) {
+            throw new \RuntimeException("Cloudflare: $operation returned HTTP $status.");
+        }
+
+        $data = $response->json();
+        if (!is_array($data) || ($data['success'] ?? false) !== true || !empty($data['errors'])) {
+            throw new \RuntimeException("Cloudflare: $operation failed.");
+        }
+
+        return $data;
     };
 
-    // Purge all files in the zone.
-    $purgeRequest = Httpie::post($baseUrl . 'zones/' . rawurlencode($zoneId) . '/purge_cache')
-        ->jsonBody(['purge_everything' => true]);
-    foreach ($authHeaders as $header => $value) {
-        $purgeRequest->header($header, $value);
-    }
-    $purgeResponse = $purgeRequest->send();
-
-    if ($purgeResponse->status() < 200 || $purgeResponse->status() >= 300) {
-        throw new \RuntimeException(
-            'Cloudflare: cache purge returned HTTP ' . $purgeResponse->status() . '.'
-        );
+    $zones = $send(Httpie::get($zonesUrl)->query(['name' => $domain]), 'zone lookup');
+    $zoneId = $zones['result'][0]['id'] ?? null;
+    if (!is_string($zoneId) || $zoneId === '') {
+        throw new \RuntimeException('Cloudflare: no zone was found for domain "' . $domain . '".');
     }
 
-    $purge = $purgeResponse->json();
-    if (!is_array($purge) || ($purge['success'] ?? false) !== true || !empty($purge['errors'])) {
-        throw new \RuntimeException('Cloudflare: cache purge failed.');
-    }
+    $send(
+        Httpie::post($zonesUrl . '/' . rawurlencode($zoneId) . '/purge_cache')->jsonBody(['purge_everything' => true]),
+        'cache purge'
+    );
 });
