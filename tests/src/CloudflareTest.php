@@ -50,6 +50,7 @@ class CloudflareTest extends AbstractDepCase
 
         $zones = 'https://api.cloudflare.com/client/v4/zones';
         self::assertSame($zones . '?name=example.org', $requests[0][0]);
+        self::assertContains('Content-Type: application/json', $requests[0][1][CURLOPT_HTTPHEADER]);
         self::assertSame('GET', $requests[0][1][CURLOPT_CUSTOMREQUEST]);
         self::assertSame($zones . '/zone123/purge_cache', $requests[1][0]);
         self::assertSame('POST', $requests[1][1][CURLOPT_CUSTOMREQUEST]);

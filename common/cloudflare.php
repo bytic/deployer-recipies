@@ -76,7 +76,11 @@ task('deploy:cloudflare', static function (): void {
     };
 
     foreach (array_unique(array_map(static fn (string $name) => strtolower(trim($name)), $domains)) as $domain) {
-        $zones = $send(Httpie::get($zonesUrl)->query(['name' => $domain]), "zone lookup for $domain");
+        // Httpie sets CURLOPT_POSTFIELDS even on GET, which defaults to form encoding.
+        $lookup = Httpie::get($zonesUrl)
+            ->header('Content-Type', 'application/json')
+            ->query(['name' => $domain]);
+        $zones = $send($lookup, "zone lookup for $domain");
         $zoneId = $zones['result'][0]['id'] ?? null;
         if (!is_string($zoneId) || $zoneId === '') {
             throw new \RuntimeException('Cloudflare: no zone was found for domain "' . $domain . '".');
